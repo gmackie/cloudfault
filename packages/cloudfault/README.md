@@ -123,3 +123,5 @@ Full documentation, examples, and the roadmap live at **[github.com/gmackie/clou
 ## License
 
 MIT © Graham Mackie
+
+See [Durable writes and runtime fault tests](https://github.com/gmackie/cloudfault/blob/main/docs/durable-faults.md) for the TypeScript binding hooks and local fixtures.

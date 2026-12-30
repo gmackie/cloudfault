@@ -227,7 +227,7 @@ export async function runInterleaving<R>(
 
   await Promise.all(running);
   results.sort((a, b) => names.indexOf(a.name) - names.indexOf(b.name));
-  return { schedule, observed, labels, results, divergent };
+  return { schedule, observed, labels, results, divergent: divergent || step !== schedule.length };
 }
 
 /* -------------------------------------------------------------------------- *

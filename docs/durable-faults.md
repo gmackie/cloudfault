@@ -39,3 +39,44 @@ Use `runDurableOperation` from `@gmacko/cloudfault` at an injected capability, s
 Use `verifyDurableObjectRestart` with the actual Workers Vitest eviction callback or the local runner's process disposal and replacement. It compares a per-instance identity and persisted intent. Process replacement also requires a matching recovery witness from outside the actor, obtained before the first read of the new instance. The caller controls the capability, the witness source, and its deadline. Pass the runtime API directly and let an unsupported capability fail the test.
 
 The [Workers Vitest fixture](../examples/durable-object-vitest/test/alarm-reset.test.js) verifies SQL and alarm rollback, SQLite and KV persistence through eviction, two deliberate alarm callbacks and a modeled lost RPC reply. The [Miniflare fixture](../test/durable-restart.test.mjs) disposes one runtime, opens a new runtime against the same SQLite storage with updated configuration, and observes the recovered timer through a separate service. It does not test a storage migration.
+
+## Checking and replaying histories
+
+`inspectDurableHistory(history, { requiredPerturbations })` verifies invocation and completion pairing, parent identity, and attempts that exercised the requested perturbations. Run it for each scenario. A `fault` or `semantic` event supplies activation evidence only when it names an invoked attempt and precedes that attempt's completion. Lifecycle evidence and native durable readback require their own assertions.
+
+Each inspected attempt carries the caller's observation and one evidence-based result: `committed`, `definitely-failed`, or `indeterminate`. A pending attempt or missing evidence stays indeterminate, even when the call returned normally. An indeterminate caller can coexist with independently established commitment. Record reconciliation as another operation under the same logical ID. Keep prior observations intact.
+
+Start a fresh `ScenarioController` for every execution. Give `History` a caller-owned clock for deterministic logs, and use `SeededRandom` with the scenario seed for workload choices. `runInterleaving` replays the release order of named, cooperative suspension points. Assert that it did not diverge and inspect every actor's result. Persist the seed, schedule and any external inputs with the failure. `minimizeActivatedFailure` removes perturbations one at a time while requiring causal history, activation of all remaining perturbations, and a failure of the same named business check. It preserves scenario metadata so the caller can replay the schedule. The result is 1-minimal for the supplied executor.
+
+Use independent evidence for each assertion:
+
+| Check | Observation |
+| --- | --- |
+| `checkAcknowledgedDurability` | Acknowledged logical keys and the durable receipts or state visible after recovery. |
+| `checkIdempotent` | Committed business effects read from a receiver capable of observing or deduplicating by logical key. Pass effect rows, not request or retry counts. |
+| `checkAtomicStateEvent` | State transitions and event/outbox rows from the same consistent observation, keyed by logical ID and revision. This detects torn or unmatched observed pairs. It cannot see intermediate states between samples. |
+| `checkRevisionMonotonicity` | Ordered observed revisions per logical resource. Equal readbacks are allowed. |
+| `checkFencedEffects` | Grants and committed effects in the authoritative order. An effect has to use the latest granted fence. |
+| `checkBoundedRecovery` | Expected recovery windows and actual completion witnesses, on the same clock. Missing and late completions fail. |
+
+A check over an empty expected workload may pass. Pair it with a baseline that proves the fixture submitted work, an activation check for each selected cut, and independent witnesses for effects and recovery.
+
+## Consuming the TypeScript API
+
+- **Raw Durable Objects.** Inject the native SQL transaction, KV/alarm operation, or stub RPC as a closure. Preserve the normal Worker and actor entry points. Run lifecycle helpers in the test harness, and keep schema, fence allocation, timer generations and policy in the application.
+- **Effect 4.2.1.** Lift the promise boundary with `Effect.tryPromise` and supply your normal error mapping. Invoke the effect in the consumer's ordinary runtime or layer. If cancellation interrupts the Fiber before the binding settles, reconcile with the original logical key. Fiber cancellation does not establish a durable outcome.
+- **Effect and Durability 5.7.2.** In a `new Durability({ context, handlers })` handler, put the hook around the injected activity, receiver call, or receipt lookup. Pass the existing registration ID through as the logical ID and use a fresh attempt ID for each boundary call. Observe receiver effects independently from the operation receipt.
+- **Native workflows.** Put the hook at the injected durable activity or external effect boundary. Use the engine's test support to deliver timers and signals. Use a separate receiver witness when qualifying runtime replacement. Keep checkpoint and retry semantics in the actual engine.
+
+```ts
+import { Effect } from "effect";
+import { runDurableOperation } from "@gmacko/cloudfault";
+
+const send = (ref: Parameters<typeof runDurableOperation>[1], key: string) =>
+  Effect.tryPromise({
+    try: () => runDurableOperation(controller, ref, () => receiver.send(key)),
+    catch: (cause) => ({ _tag: "ReceiverUnavailable" as const, cause }),
+  });
+```
+
+CloudFault's hooks have no Effect or Durability dependency. The unit fixtures use modeled delivery, cancellation and fencing. Workers Vitest and Miniflare supply provider-behavior evidence for the named local fixtures and versions. Hosted behavior, production recovery bounds, deployment migrations and cross-engine equivalence require separate qualification.
