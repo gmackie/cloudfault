@@ -35,3 +35,5 @@ export * from "./remote-agent.js";
 export * from "./negotiated-remote.js";
 export * from "./secure-remote.js";
 export * from "./durable-operation.js";
+export * from "./durable-history.js";
+export * from "./durable-invariants.js";
