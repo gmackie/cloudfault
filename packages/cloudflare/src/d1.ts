@@ -343,13 +343,13 @@ async function completeFailure(
     operation,
     indeterminate ? "info" : "fail",
     undefined,
-    outcomeMetadata(privileged, {
+    { ...outcomeMetadata(privileged, {
       observed,
       declared: seam.write ? undefined : fault?.actualOutcome,
       inferred: seam.write?.actual,
       evidence: seam.write?.evidence,
       detail: perturbation.description,
-    }),
+    }), observed },
   );
   if (indeterminate) throw new D1IndeterminateError(perturbation);
   throw new D1InjectedError(perturbation);
@@ -617,6 +617,7 @@ export function createD1FaultProxy(
     const rollback = controller.eligible(operation, "in-progress").find((item) =>
       "phase" in item && item.phase === "in-progress" && item.kind === "rollback-at");
     let rollbackAt: number | undefined;
+    let rollbackMarker: string | undefined;
     let settleRollback: ((confirmed: boolean) => void) | undefined;
     let nativeReturned = false;
     try {
@@ -628,12 +629,14 @@ export function createD1FaultProxy(
         if (index === undefined || !Number.isSafeInteger(index) || index < 0 || index > statements.length) {
           throw new RangeError("D1 rollback position must be inside the submitted batch");
         }
-        // SQLite evaluates this expression inside the batch and raises integer overflow.
-        const sentinel = database.prepare("SELECT abs(-9223372036854775808)");
+        // SQLite includes the invalid path in its runtime diagnostic.
+        const marker = `cloudfault-rollback-${encodeURIComponent(operation.id)}`;
+        const sentinel = database.prepare("SELECT json_extract('{}', ?)").bind(marker);
         settleRollback = controller.reserve(rollback, operation);
         if (settleRollback) {
           statements.splice(index, 0, sentinel);
           rollbackAt = index;
+          rollbackMarker = marker;
         }
       }
       // Real D1 batches are atomic: every statement below commits, or none does.
@@ -662,16 +665,17 @@ export function createD1FaultProxy(
         || error instanceof D1ContractProbeRefusedError
         || error instanceof D1ObservationError
       ) throw error;
-      const rolledBack = !nativeReturned && rollbackAt !== undefined && /integer overflow/i.test(String(error));
+      const rolledBack = !nativeReturned && rollbackMarker !== undefined && String(error).includes(rollbackMarker);
       settleRollback?.(rolledBack);
       const observed = rollbackAt !== undefined && !rolledBack ? "indeterminate" : "definite-failure";
       const privileged = await askOracle(oracle, seam.token);
-      controller.complete(operation, observed === "indeterminate" ? "info" : "fail", undefined, outcomeMetadata(privileged, {
+      const outcome = outcomeMetadata(privileged, {
         observed,
         inferred: rolledBack ? "not-committed" : undefined,
         evidence: rolledBack ? { rollbackAt } : undefined,
         detail: String(error),
-      }));
+      });
+      controller.complete(operation, observed === "indeterminate" ? "info" : "fail", undefined, { ...outcome, observed });
       throw error;
     }
   }

@@ -45,7 +45,7 @@ function setup(fault, key) {
 it("forces a native rollback after the guarded UPDATE in the same batch", async () => {
   const fault = d1BatchRollbackAt("DB", 1);
   const { db, controller } = setup(fault, "rolled-back");
-  await expect(guardedBatch(db, "rolled-back")).rejects.toThrow(/integer overflow/i);
+  await expect(guardedBatch(db, "rolled-back")).rejects.toThrow(/cloudfault-rollback-/i);
   expect(await env.DB.prepare("SELECT revision FROM revisions WHERE id = 1").first()).toEqual({ revision: 0 });
   expect(await readback("rolled-back")).toBeNull();
   expect(controller.activations()).toMatchObject([{ perturbationId: fault.id, operationId: "write:rolled-back:1" }]);
@@ -61,7 +61,7 @@ it("does not consume the rollback fault when an earlier statement fails", async 
   const { db, controller } = setup(fault, "earlier-failure");
   await expect(db.batch([db.prepare("INSERT INTO revisions VALUES (1, 0)")])).rejects.toThrow(/unique/i);
   expect(controller.activations()).toEqual([]);
-  await expect(guardedBatch(db, "earlier-failure")).rejects.toThrow(/integer overflow/i);
+  await expect(guardedBatch(db, "earlier-failure")).rejects.toThrow(/cloudfault-rollback-/i);
   expect(controller.activationCount(fault.id)).toBe(1);
   expect(await readback("earlier-failure")).toBeNull();
 });
