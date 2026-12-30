@@ -65,7 +65,7 @@ A check over an empty expected workload may pass. Pair it with a baseline that p
 
 - **Raw Durable Objects.** Inject the native SQL transaction, KV/alarm operation, or stub RPC as a closure. Preserve the normal Worker and actor entry points. Run lifecycle helpers in the test harness, and keep schema, fence allocation, timer generations and policy in the application.
 - **Effect 4.2.1.** Lift the promise boundary with `Effect.tryPromise` and supply your normal error mapping. Invoke the effect in the consumer's ordinary runtime or layer. If cancellation interrupts the Fiber before the binding settles, reconcile with the original logical key. Fiber cancellation does not establish a durable outcome.
-- **Effect and Durability.build.** Put the same closure around the injected activity, receiver call, or receipt lookup used by the implementation. Keep the original registration ID and use a fresh attempt ID per boundary call. Observe receiver effects independently from the host's retained operation receipt.
+- **Effect and Durability 5.7.2.** In a `new Durability({ context, handlers })` handler, put the hook around the injected activity, receiver call, or receipt lookup. Pass the existing registration ID through as the logical ID and use a fresh attempt ID for each boundary call. Observe receiver effects independently from the operation receipt.
 - **Native workflows.** Put the hook at the injected durable activity or external effect boundary. Use the engine's test support to deliver timers and signals. Use a separate receiver witness when qualifying runtime replacement. Keep checkpoint and retry semantics in the actual engine.
 
 ```ts
