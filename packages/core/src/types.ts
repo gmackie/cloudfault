@@ -17,6 +17,8 @@ export interface OperationRef {
   resource?: string;
   /** Parent logical operation id. */
   parentId?: string;
+  /** Stable business identity shared by retries and reconciliation attempts. */
+  logicalId?: string;
   /** Stable source/call-site fingerprint when available. */
   callsite?: string;
   /** Stable, context-relative execution index. */
@@ -88,6 +90,7 @@ export interface HistoryEvent<T = unknown> {
 export type FaultPhase =
   | "before-send"
   | "before-commit"
+  | "in-progress"
   | "after-commit-before-response"
   | "during-response"
   | "after-response"

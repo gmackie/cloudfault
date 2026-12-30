@@ -68,6 +68,7 @@ export class ScenarioController {
   readonly indexer: ExecutionIndexer;
   readonly #defaultMaxActivations: number;
   readonly #activations = new Map<string, number>();
+  readonly #reservations = new Map<string, number>();
   readonly #operationOccurrences = new Map<string, number>();
   readonly #activationLog: PerturbationActivation[] = [];
 
@@ -98,7 +99,7 @@ export class ScenarioController {
     const occurrence = operation.occurrence ?? 1;
     return this.scenario.perturbations.filter((perturbation) => {
       const selector = perturbation.selector;
-      const count = this.#activations.get(perturbation.id) ?? 0;
+      const count = (this.#activations.get(perturbation.id) ?? 0) + (this.#reservations.get(perturbation.id) ?? 0);
       const max = selector?.maxActivations ?? this.#defaultMaxActivations;
       if (count >= max) return false;
       return matchesSelector(selector, perturbation, operation, occurrence, phase);
@@ -124,6 +125,24 @@ export class ScenarioController {
     const perturbation = this.eligible(operation, phase)[0];
     if (perturbation) this.activate(perturbation, operation);
     return perturbation;
+  }
+
+  /** Hold an activation slot across an asynchronous binding call until there is evidence it fired. */
+  reserve(perturbation: Perturbation, operation: OperationRef): ((confirmed: boolean) => void) | undefined {
+    if (!this.eligible(operation, isFault(perturbation) ? perturbation.phase : undefined).includes(perturbation)) {
+      return undefined;
+    }
+    const id = perturbation.id;
+    this.#reservations.set(id, (this.#reservations.get(id) ?? 0) + 1);
+    let settled = false;
+    return (confirmed) => {
+      if (settled) return;
+      settled = true;
+      const remaining = (this.#reservations.get(id) ?? 1) - 1;
+      if (remaining) this.#reservations.set(id, remaining);
+      else this.#reservations.delete(id);
+      if (confirmed) this.activate(perturbation, operation);
+    };
   }
 
   complete(
