@@ -8,6 +8,6 @@
     ]
   },
   "migrations": [
-    { "tag": "v1", "new_classes": ["AlarmCounter"] }
+    { "tag": "v1", "new_sqlite_classes": ["AlarmCounter"] }
   ]
 }
