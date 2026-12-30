@@ -1,4 +1,4 @@
-import type { Perturbation, Scenario } from "@cloudfault/core";
+import type { Perturbation, Scenario, ScenarioController } from "@cloudfault/core";
 
 function active(
   scenario: Pick<Scenario, "perturbations">,
@@ -164,4 +164,50 @@ export async function applyDurableObjectResetScenario(
   if (!api.evictDurableObject) throw new Error("Installed cloudflare:test runtime does not expose evictDurableObject()");
   await api.evictDurableObject(stub, { webSockets: options.webSockets ?? "hibernate" });
   return true;
+}
+
+export interface DurableObjectInstanceObservation {
+  instanceId: string;
+  intentId: string;
+}
+
+interface DurableObjectRestartCommon<Snapshot extends DurableObjectInstanceObservation> {
+  controller?: ScenarioController;
+  observe(): Snapshot | Promise<Snapshot>;
+  replace(): void | Promise<void>;
+}
+
+export type DurableObjectRestartOptions<
+  Snapshot extends DurableObjectInstanceObservation,
+  Witness extends DurableObjectInstanceObservation,
+> = DurableObjectRestartCommon<Snapshot> & (
+  | { kind: "eviction"; waitForRecovery?: never }
+  | { kind: "process-replacement"; waitForRecovery(): Witness | Promise<Witness> }
+);
+
+/** Check a real lifecycle operation using caller-owned instance and durable intent observations. */
+export async function verifyDurableObjectRestart<
+  Snapshot extends DurableObjectInstanceObservation,
+  Witness extends DurableObjectInstanceObservation,
+>(options: DurableObjectRestartOptions<Snapshot, Witness>): Promise<{
+  kind: DurableObjectRestartOptions<Snapshot, Witness>["kind"];
+  before: Snapshot;
+  after: Snapshot;
+  witness: Witness | undefined;
+}> {
+  const before = { ...await options.observe() };
+  if (!before.instanceId || !before.intentId) throw new Error("Restart verification requires an instance and persisted intent");
+  await options.replace();
+  // Observe recovery externally before reading from the replacement actor.
+  const witness = options.kind === "process-replacement" ? await options.waitForRecovery() : undefined;
+  if (options.kind === "process-replacement" && witness?.intentId !== before.intentId) {
+    throw new Error("Replacement did not independently recover the original intent");
+  }
+  const after = { ...await options.observe() };
+  if (!after.instanceId || after.instanceId === before.instanceId) throw new Error("Durable Object instance did not change");
+  if (after.intentId !== before.intentId) throw new Error("Durable Object intent did not survive replacement");
+  if (witness && witness.instanceId !== after.instanceId) throw new Error("Recovery witness did not come from the replacement instance");
+  const evidence = { kind: options.kind, before, after, witness };
+  options.controller?.history.checkpoint(`durable-object-${options.kind}`, evidence);
+  return evidence;
 }

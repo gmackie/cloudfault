@@ -109,13 +109,13 @@ export class ScenarioController {
   activate(perturbation: Perturbation, operation: OperationRef): PerturbationActivation {
     const count = (this.#activations.get(perturbation.id) ?? 0) + 1;
     this.#activations.set(perturbation.id, count);
-    this.history.perturb(perturbation, operation);
+    const event = this.history.perturb(perturbation, operation);
     const activation: PerturbationActivation = {
       perturbationId: perturbation.id,
       operationId: operation.id,
       executionIndex: operation.executionIndex,
       occurrence: operation.occurrence ?? 1,
-      at: performance.now(),
+      at: event.at,
     };
     this.#activationLog.push(activation);
     return activation;
