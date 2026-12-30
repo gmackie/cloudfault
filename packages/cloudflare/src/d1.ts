@@ -3,6 +3,7 @@ import {
   outcomeMetadata,
   ScenarioController,
   type AppliedSubOperation,
+  type ActualOutcome,
   type Fault,
   type OperationRef,
   type OutcomeOracle,
@@ -59,11 +60,10 @@ export function d1CommitThenTimeout(target = "D1", operation = "d1.run"): Fault 
  *
  * Real D1 `batch()` is ATOMIC: the statements run inside an implicit
  * transaction, and either all of them commit or none of them do. Cloudflare
- * documents this, and Miniflare's D1 implementation honours it. So of the four
- * batch faults here, three model something D1 can genuinely do to you and the
- * fourth does not:
+ * documents this, and Miniflare's D1 implementation honours it:
  *
  *   d1BatchRejectBeforeCommit     real: the batch never reaches storage.
+ *   d1BatchRollbackAt             native: a failing SQLite statement aborts the batch.
  *   d1BatchCommitThenResponseLost real: the batch commits and the caller loses
  *                                 the answer. This is THE D1 fault.
  *   d1BatchErrorAfterCommit       real: the batch commits and the caller is told
@@ -113,6 +113,23 @@ export function d1BatchRejectBeforeCommit(target = "D1"): Fault {
     actualOutcome: "not-committed",
     observedOutcome: "definite-failure",
     selector: { target, operation: "d1.batch" },
+  };
+}
+
+/** Insert a failing SQLite expression at a zero-based position inside a native atomic batch. */
+export function d1BatchRollbackAt(target = "D1", statementIndex = 1): Fault {
+  if (!Number.isSafeInteger(statementIndex) || statementIndex < 0) {
+    throw new RangeError("D1 rollback position must be a non-negative safe integer");
+  }
+  return {
+    id: `${target}:d1.batch:rollback-at:${statementIndex}`,
+    target,
+    operation: "d1.batch",
+    phase: "in-progress",
+    kind: "rollback-at",
+    category: "cloudflare",
+    selector: { target, operation: "d1.batch", statementIndex },
+    description: `Force a SQLite statement error at batch position ${statementIndex}`,
   };
 }
 
@@ -282,11 +299,34 @@ export interface D1FaultProxyOptions {
    * fidelity.
    */
   allowContractProbes?: boolean;
+  /** Supply attempt identity before the invocation is indexed or an oracle token is minted. */
+  identify?: (operation: Readonly<OperationRef>) => Partial<Pick<OperationRef, "id" | "logicalId" | "parentId" | "attempt">> | undefined;
+  /**
+   * Inspect successful terminal results before reply faults run. Select the
+   * operation(s) of interest and return undefined for other results.
+   */
+  observeWriteResult?: (observation: {
+    operation: Readonly<OperationRef>;
+    result: unknown;
+  }) => D1WriteObservation | undefined;
+}
+
+export interface D1WriteObservation {
+  actual: ActualOutcome;
+  evidence?: Record<string, unknown>;
+}
+
+export class D1ObservationError extends Error {
+  constructor(cause: unknown) {
+    super("CloudFault D1 result observer failed after the binding returned", { cause });
+    this.name = "D1ObservationError";
+  }
 }
 
 interface OutcomeSeam {
   oracle?: OutcomeOracle;
   token?: string;
+  write?: D1WriteObservation;
 }
 
 async function completeFailure(
@@ -305,7 +345,9 @@ async function completeFailure(
     undefined,
     outcomeMetadata(privileged, {
       observed,
-      declared: fault?.actualOutcome,
+      declared: seam.write ? undefined : fault?.actualOutcome,
+      inferred: seam.write?.actual,
+      evidence: seam.write?.evidence,
       detail: perturbation.description,
     }),
   );
@@ -389,8 +431,10 @@ export function createD1FaultProxy(
       ...operationRef(target, process, name, sql, options.callsite),
       ...extra,
     };
-    const token = options.token?.(ref);
-    return controller.begin(token ? { ...ref, token } : ref, value);
+    const identity = options.identify?.(ref);
+    const identified = { ...ref, ...identity, id: identity?.id ?? ref.id };
+    const token = options.token?.(identified);
+    return controller.begin(token ? { ...identified, token } : identified, value);
   };
 
   const refuseProbe = (perturbation: Perturbation, operation?: OperationRef): void => {
@@ -406,6 +450,21 @@ export function createD1FaultProxy(
     throw new D1ContractProbeRefusedError(perturbation);
   };
 
+  const observe = (operation: OperationRef, result: unknown): D1WriteObservation | undefined => {
+    try {
+      return options.observeWriteResult?.({ operation, result });
+    } catch (cause) {
+      const error = new D1ObservationError(cause);
+      controller.complete(operation, "info", undefined, {
+        actual: "unknown",
+        actualSource: "unknown",
+        observed: "indeterminate",
+        detail: error.message,
+      });
+      throw error;
+    }
+  };
+
   async function terminal<TResult>(name: string, sql: string, action: () => Promise<TResult>): Promise<TResult> {
     const operation = begin(name, sql);
     const seam: OutcomeSeam = { oracle, token: operation.token };
@@ -416,11 +475,12 @@ export function createD1FaultProxy(
     }
     try {
       const result = await action();
+      const write = observe(operation, result);
       const after = controller.take(operation, "after-commit-before-response")
         ?? controller.take(operation, "during-response");
       if (after) {
         refuseProbe(after, operation);
-        return completeFailure(controller, operation, after, seam);
+        return completeFailure(controller, operation, after, { ...seam, write });
       }
       const privileged = await askOracle(oracle, seam.token);
       controller.complete(operation, "ok", undefined, outcomeMetadata(privileged, {
@@ -428,11 +488,12 @@ export function createD1FaultProxy(
         // The binding call returned normally, so the effect is durable as far
         // as the binding can tell. That is a deduction from an observable
         // proxy, not privileged knowledge, so it is labelled `inferred`.
-        inferred: "committed",
+        inferred: write?.actual ?? "committed",
+        evidence: write?.evidence,
       }));
       return result;
     } catch (error) {
-      if (error instanceof D1InjectedError || error instanceof D1IndeterminateError) throw error;
+      if (error instanceof D1InjectedError || error instanceof D1IndeterminateError || error instanceof D1ObservationError) throw error;
       controller.complete(operation, "fail", undefined, {
         actual: "unknown",
         observed: "definite-failure",
@@ -553,26 +614,45 @@ export function createD1FaultProxy(
       return applyPrefix(operation, entries, probe, seam);
     }
 
+    const rollback = controller.eligible(operation, "in-progress").find((item) =>
+      "phase" in item && item.phase === "in-progress" && item.kind === "rollback-at");
+    let rollbackAt: number | undefined;
+    let settleRollback: ((confirmed: boolean) => void) | undefined;
+    let nativeReturned = false;
     try {
       const runBatch = database.batch;
       if (typeof runBatch !== "function") throw new TypeError("The wrapped D1 binding does not implement batch()");
+      const statements = entries.map((entry) => entry.real);
+      if (rollback) {
+        const index = rollback.selector?.statementIndex;
+        if (index === undefined || !Number.isSafeInteger(index) || index < 0 || index > statements.length) {
+          throw new RangeError("D1 rollback position must be inside the submitted batch");
+        }
+        // SQLite evaluates this expression inside the batch and raises integer overflow.
+        const sentinel = database.prepare("SELECT abs(-9223372036854775808)");
+        settleRollback = controller.reserve(rollback, operation);
+        if (settleRollback) {
+          statements.splice(index, 0, sentinel);
+          rollbackAt = index;
+        }
+      }
       // Real D1 batches are atomic: every statement below commits, or none does.
-      const results = await runBatch.call(database, entries.map((entry) => entry.real)) as TResult[];
+      const results = await runBatch.call(database, statements) as TResult[];
+      nativeReturned = true;
+      if (rollbackAt !== undefined) throw new Error("D1 returned successfully after the rollback statement");
+      const write = observe(operation, results);
       const after = controller.take(operation, "after-commit-before-response")
         ?? controller.take(operation, "during-response");
       if (after) {
         refuseProbe(after, operation);
-        return completeFailure(controller, operation, after, {
-          ...seam,
-          // Atomicity is what lets a batch-scoped fault report every statement
-          // as applied without asking anyone: the call returned.
-        });
+        return completeFailure(controller, operation, after, { ...seam, write });
       }
       const privileged = await askOracle(oracle, seam.token);
       controller.complete(operation, "ok", { statements: entries.length }, outcomeMetadata(privileged, {
         observed: "success",
-        inferred: "committed",
-        applied: entries.map((_entry, index) => ({ index, committed: true })),
+        inferred: write?.actual ?? "committed",
+        evidence: write?.evidence,
+        applied: write ? undefined : entries.map((_entry, index) => ({ index, committed: true })),
       }));
       return results;
     } catch (error) {
@@ -580,13 +660,18 @@ export function createD1FaultProxy(
         error instanceof D1InjectedError
         || error instanceof D1IndeterminateError
         || error instanceof D1ContractProbeRefusedError
+        || error instanceof D1ObservationError
       ) throw error;
-      controller.complete(operation, "fail", undefined, {
-        actual: "unknown",
-        observed: "definite-failure",
-        actualSource: "unknown",
+      const rolledBack = !nativeReturned && rollbackAt !== undefined && /integer overflow/i.test(String(error));
+      settleRollback?.(rolledBack);
+      const observed = rollbackAt !== undefined && !rolledBack ? "indeterminate" : "definite-failure";
+      const privileged = await askOracle(oracle, seam.token);
+      controller.complete(operation, observed === "indeterminate" ? "info" : "fail", undefined, outcomeMetadata(privileged, {
+        observed,
+        inferred: rolledBack ? "not-committed" : undefined,
+        evidence: rolledBack ? { rollbackAt } : undefined,
         detail: String(error),
-      });
+      }));
       throw error;
     }
   }
