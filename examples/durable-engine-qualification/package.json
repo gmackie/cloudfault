@@ -1,0 +1,19 @@
+{
+  "name": "cloudfault-durable-engine-qualification",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@cloudflare/workers-types": "4.20260702.1",
+    "@effect/platform-cloudflare": "4.2.1",
+    "@effect/sql-sqlite-do": "4.2.1",
+    "durability": "5.7.2",
+    "effect": "4.2.1",
+    "esbuild": "0.28.2",
+    "miniflare": "5.20261208.1"
+  },
+  "overrides": {
+    "@effect/platform-cloudflare": {
+      "@cloudflare/workers-types": "5.20261227.1"
+    }
+  }
+}

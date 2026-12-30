@@ -8,28 +8,13 @@ import { applyWorkflowScenario, workflowStepRetry } from "@cloudfault/cloudflare
 const here = path.dirname(fileURLToPath(import.meta.url));
 const configPath = path.join(here, "worker", "wrangler.jsonc");
 
-async function closeAfterWorkflowReload(server) {
-  try {
-    await server.close();
-  } catch (error) {
-    // Wrangler 4.127.x can surface this during TestHarness cleanup after
-    // WorkflowIntrospector.modifyAll() reloads Miniflare. The Workflow has
-    // already completed and the error is cleanup-only; do not mask any other
-    // close failure.
-    if (!String(error).includes("Attempted to use poisoned stub")) throw error;
-  }
-}
-
 async function run(perturbations) {
   const server = createTestHarness({ workers: [{ configPath }] });
-  await server.listen();
+  let workflow;
   try {
-    // Cloudflare's Workflow introspector is the control-plane session and is
-    // intentionally valid across modifyAll(). The Worker runtime handle used to
-    // create it may be invalidated by the Miniflare reload, so dispatch through
-    // server.fetch() afterwards rather than retaining that WorkerHandle.
+    await server.listen();
     const worker = server.getWorker("cloudfault-workflow-retry");
-    const workflow = await worker.introspectWorkflow("ORDER_FLOW");
+    workflow = await worker.introspectWorkflow("ORDER_FLOW");
     await applyWorkflowScenario(workflow, { perturbations }, {
       target: "ORDER_FLOW",
       disableRetryDelays: true,
@@ -44,9 +29,14 @@ async function run(perturbations) {
     assert.equal(instances.length, 1);
     const [instance] = instances;
     await instance.waitForStatus("complete");
-    return await instance.getOutput();
+    // The harness can return a remote value. Materialize it while its runtime is live.
+    return JSON.parse(JSON.stringify(await instance.getOutput()));
   } finally {
-    await closeAfterWorkflowReload(server);
+    try {
+      await workflow?.dispose();
+    } finally {
+      await server.close();
+    }
   }
 }
 
