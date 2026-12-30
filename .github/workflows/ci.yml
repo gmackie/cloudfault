@@ -30,4 +30,10 @@ jobs:
           targets: examples/ci-gate
           seed: ${{ github.run_number }}
           strict: "true"
-      - run: npm pack --workspace @gmacko/cloudfault --dry-run
+      - name: Test packed CloudFault with durable engines
+        run: |
+          tarball=$(npm pack --workspace @gmacko/cloudfault --pack-destination "$RUNNER_TEMP" --json | node -p 'JSON.parse(require("node:fs").readFileSync(0))[0].filename')
+          consumer=$(mktemp -d)
+          npm install --prefix "$consumer" --ignore-scripts --strict-peer-deps --no-audit --no-fund "$RUNNER_TEMP/$tarball"
+          npm ci --prefix examples/durable-engine-qualification --ignore-scripts --strict-peer-deps --no-audit --no-fund
+          CLOUDFAULT_CONSUMER="$consumer" node --test examples/durable-engine-qualification/qualification.test.mjs

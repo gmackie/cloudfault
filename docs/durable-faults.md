@@ -38,7 +38,7 @@ Use `runDurableOperation` from `@gmacko/cloudfault` at an injected capability, s
 
 Use `verifyDurableObjectRestart` with the actual Workers Vitest eviction callback or the local runner's process disposal and replacement. It compares a per-instance identity and persisted intent. Process replacement also requires a matching recovery witness from outside the actor, obtained before the first read of the new instance. The caller controls the capability, the witness source, and its deadline. Pass the runtime API directly and let an unsupported capability fail the test.
 
-The [Workers Vitest fixture](../examples/durable-object-vitest/test/alarm-reset.test.js) verifies SQL and alarm rollback, SQLite and KV persistence through eviction, two deliberate alarm callbacks and a modeled lost RPC reply. The [Miniflare fixture](../test/durable-restart.test.mjs) disposes one runtime, opens a new runtime against the same SQLite storage with updated configuration, and observes the recovered timer through a separate service. It does not test a storage migration.
+The [Workers Vitest fixture](../examples/durable-object-vitest/test/alarm-reset.test.js) verifies SQL and alarm rollback, SQLite and KV persistence through eviction, two deliberate alarm callbacks and a modeled lost RPC reply. The [Miniflare fixture](../test/durable-restart.test.mjs) upgrades an existing SQLite schema while a timer is pending. It verifies that the replacement fires the timer before any actor read, and that the previous Worker revision can read the completed intent. A second test interrupts the upgrade after the DDL, checks that SQLite restored the original schema and pending intent, and retries the migration successfully.
 
 ## Checking and replaying histories
 
@@ -79,4 +79,6 @@ const send = (ref: Parameters<typeof runDurableOperation>[1], key: string) =>
   });
 ```
 
-CloudFault's hooks have no Effect or Durability dependency. The unit fixtures use modeled delivery, cancellation and fencing. Workers Vitest and Miniflare supply provider-behavior evidence for the named local fixtures and versions. Hosted behavior, production recovery bounds, deployment migrations and cross-engine equivalence require separate qualification.
+The [packed consumer fixture](../examples/durable-engine-qualification/README.md) exercises these seams inside a native Effect workflow, an Effect-wrapped Durability handler, and a hybrid with separate actor registrations. It observes receipt identity and receiver effects across lost replies and process replacement. The package keeps Effect and Durability out of its dependency graph.
+
+The unit fixtures use modeled delivery, cancellation and fencing. Workers Vitest and Miniflare supply provider-behavior evidence for the named local fixtures and versions. Hosted behavior, production recovery bounds, and deployment migrations require separate qualification.
